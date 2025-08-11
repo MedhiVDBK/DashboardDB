@@ -4,6 +4,8 @@ from flask import Flask, request, jsonify, render_template, send_file, session, 
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
 import json
+import csv
+from io import StringIO
 
 app = Flask(__name__)
 
@@ -12,11 +14,11 @@ app.secret_key = 'votre_cle_secrete_tres_securisee_et_aleatoire' # REMPLACEZ PAR
 
 # --- Configuration de la base de données PostgreSQL ---
 DB_HOST = "localhost"
-DB_NAME = "DASH"  # Remplacez par le nom de votre base de données
-DB_USER = "postgres"  # Remplacez par votre utilisateur
-DB_PASS = "rootroot"  # Remplacez par votre mot de passe
+DB_NAME = "DASH"
+DB_USER = "postgres"
+DB_PASS = "rootroot"
 
-# Nouveaux noms de tables
+# Noms des tables
 DB_TABLE_FILES = "laDATA"
 DB_TABLE_USERS = "utilisateurs"
 DB_TABLE_WIDGETS = "widgets"
@@ -66,9 +68,8 @@ def show_login():
                     session['user_id'] = user_id
                     session['username'] = db_username
                     session['role'] = role
-                    # Initialiser le client actif pour les admins
                     if role == 'admin':
-                        session['active_client_id'] = None # Aucun client sélectionné par défaut
+                        session['active_client_id'] = None
                         session['active_client_name'] = None
                     flash(f'Bienvenue, {db_username}!', 'success')
                     return redirect(url_for('index'))
@@ -132,12 +133,11 @@ def logout():
     session.pop('user_id', None)
     session.pop('username', None)
     session.pop('role', None)
-    session.pop('active_client_id', None) # Supprimer le client actif à la déconnexion
+    session.pop('active_client_id', None)
     session.pop('active_client_name', None)
     flash('Vous avez été déconnecté.', 'info')
     return redirect(url_for('show_login'))
 
-# --- Route pour récupérer les infos utilisateur (pour la navbar JS) ---
 @app.route('/get_user_info', methods=['GET'])
 def get_user_info():
     if 'username' in session and 'role' in session:
@@ -150,7 +150,6 @@ def get_user_info():
         })
     return jsonify({'logged_in': False})
 
-# --- Nouvelle route pour lister les clients (pour les admins) ---
 @app.route('/api/clients', methods=['GET'])
 @login_required
 def list_clients():
@@ -173,7 +172,6 @@ def list_clients():
         cur.close()
         conn.close()
 
-# --- Nouvelle route pour définir le client actif (pour les admins) ---
 @app.route('/set_active_client/<int:client_id>', methods=['POST'])
 @login_required
 def set_active_client(client_id):
@@ -183,7 +181,11 @@ def set_active_client(client_id):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        # Vérifier si le client existe et a le rôle 'client'
+        if client_id == 0: # Option "Tous les clients"
+            session['active_client_id'] = None
+            session['active_client_name'] = None
+            return jsonify({'message': 'Client actif désélectionné (tous les clients visibles).', 'active_client_id': None, 'active_client_name': None}), 200
+
         cur.execute(f"SELECT nom_utilisateur FROM {DB_TABLE_USERS} WHERE id = %s AND role = 'client';", (client_id,))
         client_name_data = cur.fetchone()
         if client_name_data:
@@ -206,6 +208,11 @@ def set_active_client(client_id):
 @app.route('/')
 @login_required
 def index():
+    return render_template('index.html') # La page d'accueil sera maintenant index.html
+
+@app.route('/tables.html') # Maintenir la route pour tables.html si elle est encore utilisée directement
+@login_required
+def show_tables_page():
     return render_template('tables.html')
 
 @app.route('/upload_file', methods=['POST'])
@@ -225,12 +232,25 @@ def upload_file():
         conn = get_db_connection()
         cur = conn.cursor()
 
-        # Déterminer le client_id à associer au fichier
-        target_client_id = session.get('user_id') # Par défaut, l'ID de l'utilisateur connecté
+        target_client_id = session.get('user_id')
         if session.get('role') == 'admin' and session.get('active_client_id'):
-            target_client_id = session['active_client_id'] # Si admin et client actif sélectionné
+            target_client_id = session['active_client_id']
+        elif session.get('role') == 'admin' and session.get('active_client_id') is None:
+            # Si admin mais aucun client actif sélectionné, on associe à l'admin lui-même
+            target_client_id = session['user_id']
+
 
         try:
+            # Vérifiez si la colonne uploaded_by_user_id existe avant d'insérer
+            # Ceci est une vérification préventive si la DB n'est pas à jour
+            cur.execute(f"""
+                SELECT column_name FROM information_schema.columns
+                WHERE table_name = '{DB_TABLE_FILES}' AND column_name = 'uploaded_by_user_id';
+            """)
+            if not cur.fetchone():
+                conn.rollback() # Annuler la transaction en cours si la colonne manque
+                return jsonify({'error': 'La colonne "uploaded_by_user_id" est manquante dans la table laDATA. Veuillez l\'ajouter à votre base de données.'}), 500
+
             cur.execute(f"INSERT INTO {DB_TABLE_FILES} (nom_du_fichier, contenu_du_fichier, uploaded_by_user_id) VALUES (%s, %s, %s)",
                         (filename, psycopg2.Binary(file_content), target_client_id))
             conn.commit()
@@ -257,25 +277,24 @@ def list_files():
 
     try:
         if user_role == 'admin' and active_client_id:
-            # Admin voit les fichiers du client sélectionné
             cur.execute(f"SELECT id, nom_du_fichier, date_upload FROM {DB_TABLE_FILES} WHERE uploaded_by_user_id = %s ORDER BY date_upload DESC;", (active_client_id,))
+            for file_id, file_name, date_upload in cur.fetchall():
+                files_list.append({
+                    'id': file_id,
+                    'name': file_name,
+                    'upload_date': date_upload.strftime('%Y-%m-%d %H:%M:%S')
+                })
         elif user_role == 'admin':
-            # Admin voit tous les fichiers si aucun client actif sélectionné
             cur.execute(f"SELECT f.id, f.nom_du_fichier, f.date_upload, u.nom_utilisateur FROM {DB_TABLE_FILES} f JOIN {DB_TABLE_USERS} u ON f.uploaded_by_user_id = u.id ORDER BY f.date_upload DESC;")
             for file_id, file_name, date_upload, uploader_name in cur.fetchall():
                 files_list.append({
                     'id': file_id,
                     'name': file_name,
                     'upload_date': date_upload.strftime('%Y-%m-%d %H:%M:%S'),
-                    'uploader': uploader_name
+                    'uploader': uploader_name # Ajout du nom de l'uploader pour les admins
                 })
-            return jsonify(files_list), 200
-        else:
-            # Client voit ses propres fichiers
+        else: # Client
             cur.execute(f"SELECT id, nom_du_fichier, date_upload FROM {DB_TABLE_FILES} WHERE uploaded_by_user_id = %s ORDER BY date_upload DESC;", (user_id,))
-        
-        # Pour les cas où la requête est filtrée par uploaded_by_user_id
-        if user_role != 'admin' or active_client_id:
             for file_id, file_name, date_upload in cur.fetchall():
                 files_list.append({
                     'id': file_id,
@@ -284,6 +303,9 @@ def list_files():
                 })
         return jsonify(files_list), 200
     except psycopg2.Error as e:
+        # Si la colonne n'existe pas, renvoyer une erreur explicite
+        if "column \"uploaded_by_user_id\" does not exist" in str(e):
+            return jsonify({'error': 'Erreur lors de la récupération des fichiers : la colonne "uploaded_by_user_id" est manquante dans la table laDATA. Veuillez l\'ajouter à votre base de données.'}), 500
         return jsonify({'error': f'Erreur lors de la récupération des fichiers : {e}'}), 500
     finally:
         cur.close()
@@ -301,13 +323,18 @@ def download_file(file_id):
 
     try:
         # Vérifier les permissions de téléchargement
-        if user_role == 'admin' and active_client_id:
-            cur.execute(f"SELECT nom_du_fichier, contenu_du_fichier FROM {DB_TABLE_FILES} WHERE id = %s AND uploaded_by_user_id = %s;", (file_id, active_client_id))
-        elif user_role == 'admin':
-            cur.execute(f"SELECT nom_du_fichier, contenu_du_fichier FROM {DB_TABLE_FILES} WHERE id = %s;", (file_id,))
-        else:
-            cur.execute(f"SELECT nom_du_fichier, contenu_du_fichier FROM {DB_TABLE_FILES} WHERE id = %s AND uploaded_by_user_id = %s;", (file_id, user_id))
+        query = f"SELECT nom_du_fichier, contenu_du_fichier FROM {DB_TABLE_FILES} WHERE id = %s"
+        params = [file_id]
 
+        if user_role == 'admin' and active_client_id:
+            query += " AND uploaded_by_user_id = %s"
+            params.append(active_client_id)
+        elif user_role != 'admin': # Pour les clients
+            query += " AND uploaded_by_user_id = %s"
+            params.append(user_id)
+        # Si admin et active_client_id est None, l'admin peut télécharger n'importe quel fichier
+
+        cur.execute(query, tuple(params))
         file_data = cur.fetchone()
 
         if file_data:
@@ -332,7 +359,7 @@ def download_file(file_id):
         cur.close()
         conn.close()
 
-# --- Routes pour les Widgets ---
+# --- Nouvelles routes pour les Widgets ---
 
 @app.route('/widgets', methods=['GET'])
 @login_required
@@ -355,9 +382,11 @@ def create_widget():
     if not all([widget_type, widget_name, config_data]):
         return jsonify({'error': 'Type de widget, nom et configuration sont requis.'}), 400
 
-    target_client_id = session.get('user_id') # Par défaut, l'ID de l'utilisateur connecté
+    target_client_id = session.get('user_id')
     if session.get('role') == 'admin' and session.get('active_client_id'):
-        target_client_id = session['active_client_id'] # Si admin et client actif sélectionné
+        target_client_id = session['active_client_id']
+    elif session.get('role') == 'admin' and session.get('active_client_id') is None:
+        target_client_id = session['user_id']
 
     if not target_client_id:
         return jsonify({'error': 'Impossible de déterminer le client pour le widget.'}), 400
@@ -399,7 +428,6 @@ def get_widgets():
 
     try:
         if user_role == 'admin' and active_client_id:
-            # Admin voit les widgets du client sélectionné
             cur.execute(f"""
                 SELECT w.id, w.widget_type, w.widget_name, w.description, w.created_at, u.nom_utilisateur as client_name, wc.config_data
                 FROM {DB_TABLE_WIDGETS} w
@@ -409,7 +437,6 @@ def get_widgets():
                 ORDER BY w.created_at DESC;
             """, (active_client_id,))
         elif user_role == 'admin':
-            # Admin voit tous les widgets si aucun client actif sélectionné
             cur.execute(f"""
                 SELECT w.id, w.widget_type, w.widget_name, w.description, w.created_at, u.nom_utilisateur as client_name, wc.config_data
                 FROM {DB_TABLE_WIDGETS} w
@@ -418,7 +445,6 @@ def get_widgets():
                 ORDER BY w.created_at DESC;
             """)
         else:
-            # Client voit ses propres widgets
             cur.execute(f"""
                 SELECT w.id, w.widget_type, w.widget_name, w.description, w.created_at, u.nom_utilisateur as client_name, wc.config_data
                 FROM {DB_TABLE_WIDGETS} w
@@ -447,97 +473,92 @@ def get_widgets():
         cur.close()
         conn.close()
 
-# --- Routes pour les fichiers GeoJSON ---
-
-@app.route('/api/geojson/upload', methods=['POST'])
+@app.route('/api/widgets/<int:widget_id>', methods=['PUT'])
 @login_required
-def upload_geojson_file():
-    """Upload un fichier GeoJSON dans la base de données."""
-    if 'geojsonFile' not in request.files:
-        return jsonify({'error': 'Aucun fichier GeoJSON fourni.'}), 400
+def update_widget(widget_id):
+    """Met à jour un widget existant (nom, description, config_data). Seul l'admin peut faire cela."""
+    if session.get('role') != 'admin':
+        return jsonify({'error': 'Accès non autorisé. Seuls les administrateurs peuvent modifier les widgets.'}), 403
 
-    file = request.files['geojsonFile']
-    if file.filename == '':
-        return jsonify({'error': 'Nom de fichier GeoJSON vide.'}), 400
-
-    if not file.filename.lower().endswith(('.geojson', '.json')):
-        return jsonify({'error': 'Seuls les fichiers .geojson ou .json sont acceptés.'}), 400
-
-    filename = secure_filename(file.filename)
-    file_content = file.read()
-    
-    target_user_id = session.get('user_id')
-    if session.get('role') == 'admin' and session.get('active_client_id'):
-        target_user_id = session['active_client_id']
-
-    if not target_user_id:
-        return jsonify({'error': 'Impossible de déterminer l\'utilisateur pour le fichier GeoJSON.'}), 400
+    data = request.json
+    widget_name = data.get('widget_name')
+    description = data.get('description')
+    config_data = data.get('config_data')
 
     conn = get_db_connection()
     cur = conn.cursor()
     try:
+        # Vérifier si le widget appartient au client actif si un client est sélectionné
+        query = f"SELECT client_id FROM {DB_TABLE_WIDGETS} WHERE id = %s"
+        params = [widget_id]
+        
+        if session.get('active_client_id'):
+            query += " AND client_id = %s"
+            params.append(session['active_client_id'])
+        
+        cur.execute(query, tuple(params))
+        if not cur.fetchone():
+            return jsonify({'error': 'Widget non trouvé ou vous n\'avez pas la permission de le modifier.'}), 404
+
+        # Mettre à jour le widget principal
         cur.execute(
-            f"INSERT INTO {DB_TABLE_GEOJSON_FILES} (file_name, file_content, uploaded_by_user_id) VALUES (%s, %s, %s) RETURNING id;",
-            (filename, psycopg2.Binary(file_content), target_user_id)
+            f"UPDATE {DB_TABLE_WIDGETS} SET widget_name = %s, description = %s WHERE id = %s;",
+            (widget_name, description, widget_id)
         )
-        geojson_id = cur.fetchone()[0]
+        # Mettre à jour la configuration du widget
+        cur.execute(
+            f"UPDATE {DB_TABLE_WIDGET_CONFIGS} SET config_data = %s WHERE widget_id = %s;",
+            (json.dumps(config_data), widget_id)
+        )
         conn.commit()
-        return jsonify({'message': f'Fichier GeoJSON "{filename}" uploadé avec succès!', 'id': geojson_id}), 201
+        return jsonify({'message': 'Widget mis à jour avec succès!'}), 200
     except psycopg2.Error as e:
         conn.rollback()
-        print(f"Erreur DB lors de l'upload GeoJSON: {e}")
-        return jsonify({'error': f'Erreur lors de l\'upload du fichier GeoJSON : {e}'}), 500
+        print(f"Erreur DB lors de la mise à jour du widget: {e}")
+        return jsonify({'error': f'Erreur lors de la mise à jour du widget : {e}'}), 500
     finally:
         cur.close()
         conn.close()
 
-@app.route('/api/geojson/list', methods=['GET'])
+@app.route('/api/widgets/<int:widget_id>', methods=['DELETE'])
 @login_required
-def list_geojson_files():
-    """Liste les fichiers GeoJSON disponibles pour l'utilisateur connecté ou le client actif."""
+def delete_widget(widget_id):
+    """Supprime un widget existant. Seul l'admin peut faire cela."""
+    if session.get('role') != 'admin':
+        return jsonify({'error': 'Accès non autorisé. Seuls les administrateurs peuvent supprimer les widgets.'}), 403
+
     conn = get_db_connection()
     cur = conn.cursor()
-    geojson_files_list = []
-
-    user_id = session.get('user_id')
-    user_role = session.get('role')
-    active_client_id = session.get('active_client_id')
-
     try:
-        if user_role == 'admin' and active_client_id:
-            cur.execute(f"SELECT id, file_name, uploaded_at FROM {DB_TABLE_GEOJSON_FILES} WHERE uploaded_by_user_id = %s ORDER BY uploaded_at DESC;", (active_client_id,))
-        elif user_role == 'admin':
-            cur.execute(f"SELECT gf.id, gf.file_name, gf.uploaded_at, u.nom_utilisateur FROM {DB_TABLE_GEOJSON_FILES} gf JOIN {DB_TABLE_USERS} u ON gf.uploaded_by_user_id = u.id ORDER BY gf.uploaded_at DESC;")
-            for file_id, file_name, uploaded_at, uploader_name in cur.fetchall():
-                geojson_files_list.append({
-                    'id': file_id,
-                    'name': file_name,
-                    'uploaded_at': uploaded_at.strftime('%Y-%m-%d %H:%M:%S'),
-                    'uploader': uploader_name
-                })
-            return jsonify(geojson_files_list), 200
-        else:
-            cur.execute(f"SELECT id, file_name, uploaded_at FROM {DB_TABLE_GEOJSON_FILES} WHERE uploaded_by_user_id = %s ORDER BY uploaded_at DESC;", (user_id,))
+        # Vérifier si le widget appartient au client actif si un client est sélectionné
+        query = f"SELECT client_id FROM {DB_TABLE_WIDGETS} WHERE id = %s"
+        params = [widget_id]
         
-        if user_role != 'admin' or active_client_id:
-            for file_id, file_name, uploaded_at in cur.fetchall():
-                geojson_files_list.append({
-                    'id': file_id,
-                    'name': file_name,
-                    'uploaded_at': uploaded_at.strftime('%Y-%m-%d %H:%M:%S')
-                })
-        return jsonify(geojson_files_list), 200
+        if session.get('active_client_id'):
+            query += " AND client_id = %s"
+            params.append(session['active_client_id'])
+        
+        cur.execute(query, tuple(params))
+        if not cur.fetchone():
+            return jsonify({'error': 'Widget non trouvé ou vous n\'avez pas la permission de le supprimer.'}), 404
+
+        # Supprimer le widget (ON DELETE CASCADE sur widget_configurations s'occupera de la config)
+        cur.execute(f"DELETE FROM {DB_TABLE_WIDGETS} WHERE id = %s;", (widget_id,))
+        conn.commit()
+        return jsonify({'message': 'Widget supprimé avec succès!'}), 200
     except psycopg2.Error as e:
-        print(f"Erreur DB lors de la récupération des fichiers GeoJSON: {e}")
-        return jsonify({'error': f'Erreur lors de la récupération des fichiers GeoJSON : {e}'}), 500
+        conn.rollback()
+        print(f"Erreur DB lors de la suppression du widget: {e}")
+        return jsonify({'error': f'Erreur lors de la suppression du widget : {e}'}), 500
     finally:
         cur.close()
         conn.close()
 
-@app.route('/api/geojson/download/<int:file_id>', methods=['GET'])
+
+@app.route('/api/csv_data/<int:file_id>', methods=['GET'])
 @login_required
-def download_geojson_file(file_id):
-    """Télécharge un fichier GeoJSON par son ID."""
+def get_csv_data(file_id):
+    """Récupère les données d'un fichier CSV par son ID et les renvoie sous forme de JSON."""
     conn = get_db_connection()
     cur = conn.cursor()
 
@@ -546,33 +567,229 @@ def download_geojson_file(file_id):
     active_client_id = session.get('active_client_id')
 
     try:
-        if user_role == 'admin' and active_client_id:
-            cur.execute(f"SELECT file_name, file_content FROM {DB_TABLE_GEOJSON_FILES} WHERE id = %s AND uploaded_by_user_id = %s;", (file_id, active_client_id))
-        elif user_role == 'admin':
-            cur.execute(f"SELECT file_name, file_content FROM {DB_TABLE_GEOJSON_FILES} WHERE id = %s;", (file_id,))
-        else:
-            cur.execute(f"SELECT file_name, file_content FROM {DB_TABLE_GEOJSON_FILES} WHERE id = %s AND uploaded_by_user_id = %s;", (file_id, user_id))
+        # Vérifier les permissions d'accès au fichier CSV
+        query = f"SELECT nom_du_fichier, contenu_du_fichier FROM {DB_TABLE_FILES} WHERE id = %s"
+        params = [file_id]
 
+        if user_role == 'admin' and active_client_id:
+            query += " AND uploaded_by_user_id = %s"
+            params.append(active_client_id)
+        elif user_role != 'admin': # Pour les clients
+            query += " AND uploaded_by_user_id = %s"
+            params.append(user_id)
+        
+        cur.execute(query, tuple(params))
         file_data = cur.fetchone()
 
         if file_data:
             filename, content = file_data
-            temp_filepath = os.path.join(app.root_path, 'temp_downloads', filename)
-            os.makedirs(os.path.dirname(temp_filepath), exist_ok=True)
-            with open(temp_filepath, 'wb') as f:
-                f.write(content)
+            csv_string = content.decode('utf-8') # Assurez-vous que le CSV est encodé en UTF-8
             
-            return send_file(
-                temp_filepath,
-                as_attachment=True,
-                download_name=filename,
-                mimetype='application/json'
-            )
+            # Lire le CSV
+            f = StringIO(csv_string)
+            reader = csv.DictReader(f)
+            data = [row for row in reader]
+            
+            return jsonify(data), 200
         else:
-            return jsonify({'error': 'Fichier GeoJSON non trouvé ou accès non autorisé'}), 404
+            return jsonify({'error': 'Fichier CSV non trouvé ou accès non autorisé'}), 404
     except psycopg2.Error as e:
-        print(f"Erreur DB lors du téléchargement GeoJSON: {e}")
-        return jsonify({'error': f'Erreur lors du téléchargement du fichier GeoJSON : {e}'}), 500
+        print(f"Erreur DB lors de la récupération des données CSV: {e}")
+        return jsonify({'error': f'Erreur lors de la récupération des données CSV : {e}'}), 500
+    except Exception as e:
+        print(f"Erreur lors du traitement du CSV: {e}")
+        return jsonify({'error': f'Erreur lors du traitement du fichier CSV : {e}'}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route('/api/widget_data/<int:widget_id>', methods=['GET'])
+@login_required
+def get_widget_data(widget_id):
+    """
+    Récupère les données nécessaires pour un widget donné, en appliquant les filtres.
+    """
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    user_id = session.get('user_id')
+    user_role = session.get('role')
+    active_client_id = session.get('active_client_id')
+
+    try:
+        # Récupérer les informations du widget et sa configuration
+        query_widget = f"""
+            SELECT w.widget_type, w.csv_file_id, w.geojson_file_id, wc.config_data, w.client_id
+            FROM {DB_TABLE_WIDGETS} w
+            JOIN {DB_TABLE_WIDGET_CONFIGS} wc ON w.id = wc.widget_id
+            WHERE w.id = %s
+        """
+        params_widget = [widget_id]
+
+        # Appliquer le filtre de client pour la sécurité
+        if user_role == 'admin' and active_client_id:
+            query_widget += " AND w.client_id = %s"
+            params_widget.append(active_client_id)
+        elif user_role != 'admin': # Pour les clients
+            query_widget += " AND w.client_id = %s"
+            params_widget.append(user_id)
+        
+        cur.execute(query_widget, tuple(params_widget))
+        widget_info = cur.fetchone()
+
+        if not widget_info:
+            return jsonify({'error': 'Widget non trouvé ou accès non autorisé.'}), 404
+
+        widget_type, csv_file_id, geojson_file_id, config_data, widget_owner_id = widget_info
+
+        # Appliquer les filtres actifs passés dans la requête GET (pour le client)
+        # Ces filtres sont ceux que le client peut activer/désactiver
+        active_filters_json = request.args.get('active_filters', '[]')
+        active_filters = json.loads(active_filters_json)
+        
+        # Récupérer les filtres de la configuration du widget
+        widget_filters_config = config_data.get('filters', [])
+        
+        # Filtrer les filtres du widget pour n'inclure que ceux qui sont "actifs"
+        # Cette logique est simplifiée ici, vous devrez affiner comment les filtres sont gérés
+        # et s'ils sont "activables" ou "désactivables" par le client.
+        # Pour l'instant, on suppose que active_filters contient les noms des colonnes à filtrer
+        # et que la config_data contient les détails de ces filtres.
+        
+        applied_filters = []
+        if user_role == 'admin':
+            # L'admin applique tous les filtres de la config par défaut
+            # Ou peut modifier la config pour en activer/désactiver
+            applied_filters = widget_filters_config
+        else:
+            # Le client n'applique que les filtres qu'il a "activés"
+            # On doit trouver les filtres correspondants dans widget_filters_config
+            for af_col in active_filters: # active_filters est une liste de noms de colonnes activées
+                for wf in widget_filters_config:
+                    if wf.get('column') == af_col:
+                        applied_filters.append(wf)
+                        break
+
+        # Logique de récupération des données en fonction du type de widget
+        if widget_type in ['bar_vertical', 'bar_horizontal', 'pie', 'cross_tab']:
+            if not csv_file_id:
+                return jsonify({'error': 'Fichier CSV non associé à ce widget.'}), 400
+            
+            # Récupérer le contenu du fichier CSV
+            cur.execute(f"SELECT contenu_du_fichier FROM {DB_TABLE_FILES} WHERE id = %s AND uploaded_by_user_id = %s;", (csv_file_id, widget_owner_id))
+            csv_content_data = cur.fetchone()
+            if not csv_content_data:
+                return jsonify({'error': 'Fichier CSV introuvable ou accès non autorisé.'}), 404
+            
+            csv_string = csv_content_data[0].decode('utf-8')
+            f = StringIO(csv_string)
+            reader = csv.DictReader(f)
+            raw_data = [row for row in reader]
+
+            # Appliquer les filtres aux données brutes
+            filtered_data = []
+            for row in raw_data:
+                match = True
+                for f_item in applied_filters:
+                    col = f_item.get('column')
+                    op = f_item.get('operator')
+                    val = f_item.get('value')
+
+                    if col not in row:
+                        match = False
+                        break # La colonne du filtre n'existe pas dans la ligne
+                    
+                    row_value = row[col]
+                    
+                    # Tenter de convertir les valeurs pour la comparaison
+                    try:
+                        if isinstance(val, (int, float)):
+                            row_value = float(row_value)
+                        elif isinstance(val, str) and (op == '>=' or op == '<=' or op == '>' or op == '<'):
+                            # Pour les dates ou chaînes comparables
+                            pass
+                    except ValueError:
+                        match = False # Impossible de convertir pour comparaison
+                        break
+
+                    if op == '=':
+                        if str(row_value) != str(val): # Comparaison de chaînes pour flexibilité
+                            match = False
+                            break
+                    elif op == '>':
+                        if not (row_value > val):
+                            match = False
+                            break
+                    elif op == '<':
+                        if not (row_value < val):
+                            match = False
+                            break
+                    elif op == '>=':
+                        if not (row_value >= val):
+                            match = False
+                            break
+                    elif op == '<=':
+                        if not (row_value <= val):
+                            match = False
+                            break
+                    elif op == 'IN':
+                        if row_value not in val: # val doit être une liste pour 'IN'
+                            match = False
+                            break
+                    # Ajoutez d'autres opérateurs si nécessaire
+                if match:
+                    filtered_data.append(row)
+            
+            # Retourner les données filtrées et la configuration pour le rendu côté client
+            return jsonify({
+                'widget_type': widget_type,
+                'config': config_data,
+                'data': filtered_data,
+                'filters_applied': applied_filters # Utile pour le débogage
+            }), 200
+
+        elif widget_type == 'geographic':
+            if not geojson_file_id:
+                return jsonify({'error': 'Fichier GeoJSON non associé à ce widget.'}), 400
+            
+            # Récupérer le contenu du fichier GeoJSON
+            cur.execute(f"SELECT file_content FROM {DB_TABLE_GEOJSON_FILES} WHERE id = %s AND uploaded_by_user_id = %s;", (geojson_file_id, widget_owner_id))
+            geojson_content_data = cur.fetchone()
+            if not geojson_content_data:
+                return jsonify({'error': 'Fichier GeoJSON introuvable ou accès non autorisé.'}), 404
+            
+            geojson_content = json.loads(geojson_content_data[0].decode('utf-8'))
+            
+            # Pour GeoJSON, les filtres peuvent être appliqués aux propriétés des features
+            # C'est une logique plus complexe et dépendra de la bibliothèque de cartographie utilisée
+            # Pour l'instant, nous renvoyons le GeoJSON brut et la config. Le filtrage sera côté client.
+            # Ou vous pouvez implémenter un filtrage simple ici si nécessaire.
+            
+            return jsonify({
+                'widget_type': widget_type,
+                'config': config_data,
+                'data': geojson_content,
+                'filters_applied': applied_filters
+            }), 200
+
+        elif widget_type == 'textual':
+            # Pour les widgets textuels, les données sont directement dans la config
+            return jsonify({
+                'widget_type': widget_type,
+                'config': config_data,
+                'data': config_data.get('text_content', '')
+            }), 200
+
+        else:
+            return jsonify({'error': 'Type de widget non supporté.'}), 400
+
+    except psycopg2.Error as e:
+        print(f"Erreur DB lors de la récupération des données du widget: {e}")
+        return jsonify({'error': f'Erreur lors de la récupération des données du widget : {e}'}), 500
+    except Exception as e:
+        print(f"Erreur inattendue lors du traitement du widget: {e}")
+        return jsonify({'error': f'Erreur inattendue lors du traitement du widget : {e}'}), 500
     finally:
         cur.close()
         conn.close()
