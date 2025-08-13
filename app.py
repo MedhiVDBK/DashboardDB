@@ -637,5 +637,70 @@ def get_widget_data(widget_id):
         cur.close()
         conn.close()
 
+@app.route('/api/widgets/<int:widget_id>', methods=['PUT'])
+@login_required
+def update_widget(widget_id):
+    """
+    Met à jour un widget existant. Réservé aux admins.
+    Permet de modifier le nom et la taille du widget.
+    """
+    if session.get('role') != 'admin':
+        return jsonify({'error': 'Accès non autorisé.'}), 403
+
+    active_client_id = session.get('active_client_id')
+    if not active_client_id:
+        return jsonify({'error': 'Veuillez sélectionner un client pour effectuer cette action.'}), 400
+
+    data = request.json
+    new_widget_name = data.get('widget_name')
+    new_widget_size = data.get('size')
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    try:
+        # Vérification des droits d'accès
+        cur.execute(f"SELECT client_id, widget_type FROM {DB_TABLE_WIDGETS} WHERE id = %s;", (widget_id,))
+        widget_info = cur.fetchone()
+
+        if not widget_info or widget_info[0] != active_client_id:
+            return jsonify({'error': 'Widget non trouvé ou ne correspond pas au client actif.'}), 404
+        
+        # Mise à jour du nom du widget si fourni
+        if new_widget_name:
+            cur.execute(f"UPDATE {DB_TABLE_WIDGETS} SET widget_name = %s WHERE id = %s;", (new_widget_name, widget_id))
+
+        # Mise à jour de la taille dans config_data
+        if new_widget_size:
+            # Récupère la config actuelle, la met à jour et la sauvegarde
+            cur.execute(f"SELECT config_data FROM {DB_TABLE_WIDGET_CONFIGS} WHERE widget_id = %s;", (widget_id,))
+            config_record = cur.fetchone()
+            
+            # config_data est déjà un objet Python.
+            if config_record and config_record[0]:
+                current_config = config_record[0]
+                current_config['size'] = new_widget_size
+                cur.execute(f"UPDATE {DB_TABLE_WIDGET_CONFIGS} SET config_data = %s WHERE widget_id = %s;", (json.dumps(current_config), widget_id))
+            else:
+                # Si la configuration n'existe pas encore, on la crée.
+                new_config = {'size': new_widget_size}
+                cur.execute(f"INSERT INTO {DB_TABLE_WIDGET_CONFIGS} (widget_id, config_data) VALUES (%s, %s);", (widget_id, json.dumps(new_config)))
+
+        conn.commit()
+        return jsonify({'message': 'Widget mis à jour avec succès!'}), 200
+
+    except psycopg2.Error as e:
+        conn.rollback()
+        print(f"Erreur DB lors de la mise à jour du widget: {e}")
+        return jsonify({'error': f'Erreur lors de la mise à jour du widget : {e}'}), 500
+    except Exception as e:
+        conn.rollback()
+        print(f"Erreur lors de la mise à jour du widget: {e}")
+        return jsonify({'error': f'Une erreur inattendue est survenue : {e}'}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+
 if __name__ == '__main__':
     app.run(debug=True)
