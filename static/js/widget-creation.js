@@ -1,149 +1,171 @@
 // widget-creation.js
-// Ce fichier gère la logique de création de nouveaux widgets à partir de données chargées.
+// Gère la création de nouveaux widgets via une modal
 
-document.addEventListener('DOMContentLoaded', function() {
-    const createWidgetButton = document.getElementById('createWidgetButton');
-    const widgetModal = $('#widgetCreationModal'); // Utilisation de jQuery pour la modal Bootstrap
+document.addEventListener('DOMContentLoaded', async function() {
+    const widgetModal = $('#widgetCreationModal');
     const widgetTypeSelect = document.getElementById('widgetType');
-    const dataSourceSelect = document.getElementById('dataSourceSelect');
     const chartOptionsDiv = document.getElementById('chartOptions');
-    const xColumnSelect = document.getElementById('xColumn');
-    const yColumnSelect = document.getElementById('yColumn');
-    const widgetTitleInput = document.getElementById('widgetTitle');
-    const saveWidgetButton = document.getElementById('saveWidget');
+    const textOptionsDiv = document.getElementById('textOptions');
+    const dataSourceSelect = document.getElementById('dataSourceSelect');
+    const dataColumnSelect = document.getElementById('dataColumn');
+    const saveWidgetButton = document.getElementById('saveWidgetButton');
+    const widgetNameInput = document.getElementById('widgetName');
     const widgetCreationStatus = document.getElementById('widgetCreationStatus');
+    
+    // Récupérer le chemin de la page actuelle pour la destination
+    const destinationPage = window.location.pathname.split('/').pop();
 
-    // Fonction pour récupérer les données d'un fichier du localStorage
-    function getFileData(fileName) {
+    let allFiles = [];
+    let headers = [];
+
+    // Fonction pour peupler le sélecteur de sources de données avec les fichiers disponibles
+    async function populateDataSources() {
+        dataSourceSelect.innerHTML = '<option value="">-- Sélectionner un fichier --</option>';
         try {
-            const files = JSON.parse(localStorage.getItem('uploadedFiles') || '{}');
-            return files[fileName];
-        } catch (e) {
-            console.error("Error reading uploadedFiles from localStorage:", e);
-            return null;
-        }
-    }
+            const response = await fetch('/files');
+            if (!response.ok) throw new Error('Erreur de chargement des fichiers');
+            allFiles = await response.json();
 
-    // Remplir la liste des sources de données (fichiers CSV/XLSX déjà chargés)
-    function populateDataSources() {
-        dataSourceSelect.innerHTML = '<option value="">-- Sélectionner une source de données --</option>';
-        const files = getStoredFiles(); // Fonction de table-upload.js
-        if (files) {
-            for (const fileName in files) {
+            allFiles.forEach(file => {
                 const option = document.createElement('option');
-                option.value = fileName;
-                option.textContent = fileName;
+                option.value = file.id;
+                option.textContent = file.name;
                 dataSourceSelect.appendChild(option);
-            }
+            });
+        } catch (error) {
+            console.error('Erreur lors du chargement des fichiers:', error);
+            widgetCreationStatus.textContent = 'Erreur lors du chargement des fichiers.';
+            widgetCreationStatus.classList.add('text-danger');
         }
     }
 
-    // Mettre à jour les colonnes disponibles lorsque la source de données change
-    dataSourceSelect.addEventListener('change', function() {
-        const selectedFile = this.value;
-        xColumnSelect.innerHTML = '<option value="">-- Sélectionner une colonne X --</option>';
-        yColumnSelect.innerHTML = '<option value="">-- Sélectionner une colonne Y --</option>';
+    // Fonction pour peupler les sélecteurs de colonnes
+    async function populateColumns(fileId) {
+        dataColumnSelect.innerHTML = '';
 
-        if (selectedFile) {
-            const fileData = getFileData(selectedFile);
-            if (fileData && fileData.headers) {
-                fileData.headers.forEach(header => {
-                    const xOption = document.createElement('option');
-                    xOption.value = header;
-                    xOption.textContent = header;
-                    xColumnSelect.appendChild(xOption);
+        if (!fileId) return;
 
-                    const yOption = document.createElement('option');
-                    yOption.value = header;
-                    yOption.textContent = header;
-                    yColumnSelect.appendChild(yOption);
-                });
-            }
+        try {
+            const response = await fetch(`/api/widget/headers/${fileId}`);
+            if (!response.ok) throw new Error('Erreur de chargement des en-têtes');
+            const data = await response.json();
+            headers = data.headers;
+
+            headers.forEach(header => {
+                const option = document.createElement('option');
+                option.value = header;
+                option.textContent = header;
+                dataColumnSelect.appendChild(option);
+            });
+        } catch (error) {
+            console.error('Erreur lors du chargement des en-têtes:', error);
+            widgetCreationStatus.textContent = 'Erreur lors du chargement des en-têtes.';
+            widgetCreationStatus.classList.add('text-danger');
         }
-    });
+    }
 
-    // Afficher/masquer les options de graphique selon le type de widget
+    // Gérer l'affichage conditionnel des options en fonction du type de widget
     widgetTypeSelect.addEventListener('change', function() {
         const selectedType = this.value;
-        if (selectedType === 'bar' || selectedType === 'line' || selectedType === 'pie') {
-            chartOptionsDiv.classList.remove('d-none');
-        } else {
-            chartOptionsDiv.classList.add('d-none');
-        }
-        // Gérer d'autres types de widgets ici si nécessaire (ex: carte, texte)
-    });
-
-    // Ouvrir la modal de création de widget
-    createWidgetButton.addEventListener('click', function() {
-        populateDataSources();
-        widgetModal.modal('show');
-        // Réinitialiser le formulaire
-        widgetTitleInput.value = '';
-        widgetTypeSelect.value = '';
-        dataSourceSelect.value = '';
         chartOptionsDiv.classList.add('d-none');
-        xColumnSelect.innerHTML = '<option value="">-- Sélectionner une colonne X --</option>';
-        yColumnSelect.innerHTML = '<option value="">-- Sélectionner une colonne Y --</option>';
-        widgetCreationStatus.textContent = '';
+        textOptionsDiv.classList.add('d-none');
+        saveWidgetButton.disabled = false;
+
+        if (selectedType === 'bar' || selectedType === 'pie') {
+            chartOptionsDiv.classList.remove('d-none');
+            populateDataSources();
+        } else if (selectedType === 'textual') {
+            textOptionsDiv.classList.remove('d-none');
+        } else {
+            saveWidgetButton.disabled = true;
+        }
     });
 
-    // Enregistrer le widget
-    saveWidgetButton.addEventListener('click', function() {
-        const title = widgetTitleInput.value.trim();
-        const type = widgetTypeSelect.value;
-        const dataSource = dataSourceSelect.value;
-        const xColumn = xColumnSelect.value;
-        const yColumn = yColumnSelect.value;
+    // Événement pour charger les colonnes quand un fichier est sélectionné
+    dataSourceSelect.addEventListener('change', function() {
+        const fileId = this.value;
+        populateColumns(fileId);
+    });
 
-        if (!title || !type || (type !== 'text' && type !== 'map' && (!dataSource || !xColumn || !yColumn))) {
-            widgetCreationStatus.textContent = 'Veuillez remplir tous les champs requis pour le widget.';
+    // Gérer le clic sur le bouton d'enregistrement
+    saveWidgetButton.addEventListener('click', async function(e) {
+        e.preventDefault();
+        
+        const widgetType = widgetTypeSelect.value;
+        const widgetName = widgetNameInput.value;
+        const destinationPage = window.location.pathname.split('/').pop(); 
+        let csvFileId = null;
+        let configData = {};
+
+        if (!widgetName || !widgetType) {
+            widgetCreationStatus.textContent = 'Veuillez remplir tous les champs obligatoires.';
             widgetCreationStatus.classList.remove('text-success');
             widgetCreationStatus.classList.add('text-danger');
             return;
         }
 
-        const widgetId = 'widget-' + Date.now(); // ID unique pour le widget
-        let newWidget = {
-            id: widgetId,
-            title: title,
-            type: type,
-            dataSource: dataSource
+        if (widgetType === 'bar' || widgetType === 'pie') {
+            csvFileId = dataSourceSelect.value;
+            const dataColumn = dataColumnSelect.value;
+
+            if (!csvFileId || !dataColumn) {
+                widgetCreationStatus.textContent = 'Veuillez sélectionner un fichier et une colonne.';
+                widgetCreationStatus.classList.remove('text-success');
+                widgetCreationStatus.classList.add('text-danger');
+                return;
+            }
+            configData = { dataColumn };
+        } else if (widgetType === 'textual') {
+            configData = { text_content: document.getElementById('text_content').value };
+        }
+
+        const widgetPayload = {
+            widget_name: widgetName,
+            widget_type: widgetType,
+            csv_file_id: csvFileId,
+            geojson_file_id: null,
+            config_data: configData,
+            destination_page: destinationPage
         };
 
-        if (type === 'bar' || type === 'line' || type === 'pie') {
-            newWidget.xColumn = xColumn;
-            newWidget.yColumn = yColumn;
+        try {
+            const response = await fetch('/api/widgets', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(widgetPayload)
+            });
+
+            const result = await response.json();
+            if (response.ok) {
+                widgetCreationStatus.textContent = result.message;
+                widgetCreationStatus.classList.remove('text-danger');
+                widgetCreationStatus.classList.add('text-success');
+                widgetModal.modal('hide');
+                document.dispatchEvent(new CustomEvent('widgetCreated'));
+            } else {
+                widgetCreationStatus.textContent = result.error || 'Erreur lors de la création du widget.';
+                widgetCreationStatus.classList.remove('text-success');
+                widgetCreationStatus.classList.add('text-danger');
+            }
+        } catch (error) {
+            widgetCreationStatus.textContent = 'Erreur de connexion au serveur.';
+            widgetCreationStatus.classList.remove('text-success');
+            widgetCreationStatus.classList.add('text-danger');
+            console.error('Erreur:', error);
         }
-        // Ajouter la logique pour d'autres types de widgets si besoin
-
-        saveWidget(newWidget); // Sauvegarder le widget dans le localStorage
-        widgetCreationStatus.textContent = 'Widget créé avec succès !';
-        widgetCreationStatus.classList.remove('text-danger');
-        widgetCreationStatus.classList.add('text-success');
-
-        // Fermer la modal après un court délai pour que l'utilisateur voie le message de succès
-        setTimeout(() => {
-            widgetModal.modal('hide');
-            // Déclencher un événement personnalisé pour informer widget-display.js qu'un nouveau widget a été créé
-            document.dispatchEvent(new CustomEvent('widgetCreated'));
-        }, 1000);
     });
 
-    // Fonction pour sauvegarder un widget dans le localStorage
-    function saveWidget(widget) {
-        let widgets = JSON.parse(localStorage.getItem('dashboardWidgets') || '[]');
-        widgets.push(widget);
-        localStorage.setItem('dashboardWidgets', JSON.stringify(widgets));
-    }
-
-    // Helper function to get stored files (reusing logic from table-upload.js)
-    function getStoredFiles() {
-        try {
-            const files = localStorage.getItem('uploadedFiles');
-            return files ? JSON.parse(files) : {};
-        } catch (e) {
-            console.error("Erreur lors de la lecture des fichiers téléchargés:", e);
-            return {};
-        }
-    }
+    // Réinitialiser le formulaire de la modal à chaque ouverture
+    widgetModal.on('show.bs.modal', function() {
+        widgetNameInput.value = '';
+        widgetTypeSelect.value = '';
+        chartOptionsDiv.classList.add('d-none');
+        textOptionsDiv.classList.add('d-none');
+        widgetCreationStatus.textContent = '';
+        dataSourceSelect.innerHTML = '';
+        dataColumnSelect.innerHTML = '';
+        saveWidgetButton.disabled = true;
+    });
 });

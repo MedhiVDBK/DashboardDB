@@ -1,262 +1,209 @@
 // widget-display.js
-// Ce fichier est responsable de l'affichage des widgets stockés sur le tableau de bord.
+// Affiche les widgets sur une page donnée
 
-document.addEventListener('DOMContentLoaded', function() {
+document.addEventListener('DOMContentLoaded', async function() {
     const widgetsContainer = document.getElementById('widgetsContainer');
-
-    // Fonction pour récupérer les données d'un fichier du localStorage
-    function getFileData(fileName) {
-        try {
-            const files = JSON.parse(localStorage.getItem('uploadedFiles') || '{}');
-            return files[fileName];
-        } catch (e) {
-            console.error("Error reading uploadedFiles from localStorage:", e);
-            return null;
-        }
-    }
-
-    // Fonction pour récupérer tous les widgets stockés
-    function getStoredWidgets() {
-        try {
-            const widgets = localStorage.getItem('dashboardWidgets');
-            return widgets ? JSON.parse(widgets) : [];
-        } catch (e) {
-            console.error("Error reading dashboardWidgets from localStorage:", e);
-            return [];
-        }
-    }
-
-    // Fonction pour supprimer un widget par son ID
-    function deleteWidget(widgetId) {
-        let widgets = getStoredWidgets();
-        widgets = widgets.filter(widget => widget.id !== widgetId);
-        localStorage.setItem('dashboardWidgets', JSON.stringify(widgets));
-        renderWidgets(); // Re-render les widgets après suppression
-    }
-
-    // Fonction pour créer un graphique Chart.js
-    function createChart(canvasId, type, data, options) {
+    const currentPagePath = window.location.pathname.split('/').pop();
+    
+    function createChart(canvasId, type, data, config,index) {
         const ctx = document.getElementById(canvasId).getContext('2d');
-        return new Chart(ctx, {
+        
+        // Grouper les données pour les graphiques (nombre d'occurrences par valeur de colonne)
+        const counts = {};
+        data.forEach(row => {
+            
+            //const value = row[config.dataColumn];
+            const value = row[index];
+            counts[value] = (counts[value] || 0) + 1;
+        });
+
+        const labels = Object.keys(counts);
+        const values = Object.values(counts);
+        
+        const chartData = {
+            labels: labels,
+            datasets: [{
+                label: config.dataColumn,
+                data: values,
+                backgroundColor: type === 'pie' ? [
+                    'rgba(255, 99, 132, 0.5)', 'rgba(54, 162, 235, 0.5)', 'rgba(255, 206, 86, 0.5)',
+                    'rgba(75, 192, 192, 0.5)', 'rgba(153, 102, 255, 0.5)', 'rgba(255, 159, 64, 0.5)'
+                ] : 'rgba(78, 115, 223, 0.5)',
+                borderColor: type === 'pie' ? [
+                    'rgba(255, 99, 132, 1)', 'rgba(54, 162, 235, 1)', 'rgba(255, 206, 86, 1)',
+                    'rgba(75, 192, 192, 1)', 'rgba(153, 102, 255, 1)', 'rgba(255, 159, 64, 1)'
+                ] : 'rgba(78, 115, 223, 1)',
+                borderWidth: 1
+            }]
+        };
+
+        const chartOptions = {
+            maintainAspectRatio: false,
+            responsive: true,
+            legend: {
+                display: type === 'pie'
+            },
+            tooltips: {
+                backgroundColor: "rgb(255,255,255)",
+                bodyFontColor: "#858796",
+                borderColor: '#dddfeb',
+                borderWidth: 1,
+                xPadding: 15,
+                yPadding: 15,
+                displayColors: false,
+                caretPadding: 10,
+            },
+            scales: {
+                xAxes: [{
+                    display: type !== 'pie',
+                    gridLines: {
+                        display: false,
+                        drawBorder: false
+                    },
+                    ticks: {
+                        maxTicksLimit: 6
+                    }
+                }],
+                yAxes: [{
+                    display: type !== 'pie',
+                    ticks: {
+                        maxTicksLimit: 5,
+                        padding: 10,
+                        beginAtZero: true
+                    },
+                    gridLines: {
+                        color: "rgb(234, 236, 244)",
+                        zeroLineColor: "rgb(234, 236, 244)",
+                        drawBorder: false,
+                        borderDash: [2],
+                        zeroLineBorderDash: [2]
+                    }
+                }],
+            },
+        };
+
+        new Chart(ctx, {
             type: type,
-            data: data,
-            options: options
+            data: chartData,
+            options: chartOptions
         });
     }
-
-    // Fonction principale pour rendre tous les widgets
-    function renderWidgets() {
-        widgetsContainer.innerHTML = ''; // Nettoyer le conteneur avant de re-rendre
-        const widgets = getStoredWidgets();
-
-        if (widgets.length === 0) {
-            widgetsContainer.innerHTML = `
-                <div class="col-lg-12">
-                    <div class="card shadow mb-4">
-                        <div class="card-body">
-                            <p class="text-center text-gray-500">Aucun widget à afficher. Créez-en un nouveau !</p>
+    
+    function renderTextualWidget(widget, container) {
+        const card = document.createElement('div');
+        card.className = 'col-xl-4 col-lg-6 mb-4';
+        card.innerHTML = `
+            <div class="card shadow h-100 py-2">
+                <div class="card-body">
+                    <div class="row no-gutters align-items-center">
+                        <div class="col mr-2">
+                            <div class="text-xs font-weight-bold text-primary text-uppercase mb-1">
+                                ${widget.widget_name}
+                            </div>
+                            <div class="h5 mb-0 font-weight-bold text-gray-800">
+                                <p>${widget.config.text_content}</p>
+                            </div>
                         </div>
-                    </div>
-                </div>
-            `;
-            return;
-        }
-
-        widgets.forEach(widget => {
-            const widgetCard = document.createElement('div');
-            widgetCard.className = 'col-xl-6 col-lg-6 mb-4'; // Chaque widget prend la moitié de la largeur
-
-            let cardContent = `
-                <div class="card shadow h-100 py-2">
-                    <div class="card-body">
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                            <h6 class="m-0 font-weight-bold text-primary">${widget.title}</h6>
-                            <button class="btn btn-sm btn-danger delete-widget" data-widget-id="${widget.id}">
+                        <div class="col-auto">
+                            <button class="btn btn-sm btn-danger delete-widget-btn" data-widget-id="${widget.id}">
                                 <i class="fas fa-trash"></i>
                             </button>
-                        </div>
-                        <div class="mt-3">
-            `;
-
-            if (widget.type === 'bar' || widget.type === 'line' || widget.type === 'pie') {
-                const fileData = getFileData(widget.dataSource);
-                if (fileData) {
-                    const headers = fileData.headers;
-                    const dataRows = fileData.data;
-
-                    const xIndex = headers.indexOf(widget.xColumn);
-                    const yIndex = headers.indexOf(widget.yColumn);
-
-                    if (xIndex !== -1 && yIndex !== -1) {
-                        const labels = dataRows.map(row => row[xIndex]);
-                        const values = dataRows.map(row => parseFloat(row[yIndex]));
-
-                        // Filtrer les valeurs non numériques pour éviter les erreurs de Chart.js
-                        const validValues = values.filter(v => !isNaN(v));
-                        const validLabels = labels.filter((l, i) => !isNaN(values[i]));
-
-                        if (validValues.length > 0) {
-                            cardContent += `<canvas id="chart-${widget.id}"></canvas>`;
-                            widgetCard.innerHTML = cardContent;
-                            widgetsContainer.appendChild(widgetCard);
-
-                            const chartData = {
-                                labels: validLabels,
-                                datasets: [{
-                                    label: widget.yColumn,
-                                    data: validValues,
-                                    backgroundColor: widget.type === 'pie' ? [
-                                        'rgba(78, 115, 223, 0.8)', // Primary blue
-                                        'rgba(28, 200, 138, 0.8)', // Success green
-                                        'rgba(246, 194, 62, 0.8)', // Warning yellow
-                                        'rgba(231, 74, 59, 0.8)', // Danger red
-                                        'rgba(141, 145, 172, 0.8)', // Secondary gray
-                                        'rgba(54, 185, 204, 0.8)'  // Info cyan
-                                    ] : 'rgba(78, 115, 223, 0.8)', // Default for bar/line
-                                    borderColor: widget.type === 'pie' ? [
-                                        'rgba(78, 115, 223, 1)',
-                                        'rgba(28, 200, 138, 1)',
-                                        'rgba(246, 194, 62, 1)',
-                                        'rgba(231, 74, 59, 1)',
-                                        'rgba(141, 145, 172, 1)',
-                                        'rgba(54, 185, 204, 1)'
-                                    ] : 'rgba(78, 115, 223, 1)',
-                                    borderWidth: 1
-                                }]
-                            };
-
-                            const chartOptions = {
-                                responsive: true,
-                                maintainAspectRatio: false,
-                                plugins: {
-                                    legend: {
-                                        display: widget.type === 'pie' ? true : false,
-                                        position: 'bottom'
-                                    },
-                                    title: {
-                                        display: false, // Title is in the card header
-                                    }
-                                }
-                            };
-                            if (widget.type !== 'pie') {
-                                chartOptions.scales = {
-                                    x: {
-                                        beginAtZero: true
-                                    },
-                                    y: {
-                                        beginAtZero: true
-                                    }
-                                };
-                            }
-
-                            // Initialisation de Chart.js après que le canvas est dans le DOM
-                            setTimeout(() => { // Petite pause pour s'assurer que le DOM est à jour
-                                createChart(`chart-${widget.id}`, widget.type, chartData, chartOptions);
-                            }, 0);
-
-                        } else {
-                            cardContent += `<p class="text-center text-danger">Données invalides pour le graphique.</p>`;
-                            widgetCard.innerHTML = cardContent + `</div></div></div>`;
-                            widgetsContainer.appendChild(widgetCard);
-                        }
-                    } else {
-                        cardContent += `<p class="text-center text-danger">Colonnes X ou Y introuvables dans la source de données.</p>`;
-                        widgetCard.innerHTML = cardContent + `</div></div></div>`;
-                        widgetsContainer.appendChild(widgetCard);
-                    }
-                } else {
-                    cardContent += `<p class="text-center text-danger">Source de données introuvable.</p>`;
-                    widgetCard.innerHTML = cardContent + `</div></div></div>`;
-                    widgetsContainer.appendChild(widgetCard);
-                }
-            } else if (widget.type === 'text') {
-                cardContent += `<p class="text-center">Ceci est un widget de texte. Son contenu serait configuré ici.</p>`;
-                // Future enhancement: Allow user to input custom text
-                widgetCard.innerHTML = cardContent + `</div></div></div>`;
-                widgetsContainer.appendChild(widgetCard);
-            } else if (widget.type === 'map') {
-                cardContent += `<div id="map-${widget.id}" style="height: 300px;"></div>`;
-                widgetCard.innerHTML = cardContent + `</div></div></div>`;
-                widgetsContainer.appendChild(widgetCard);
-
-                // Initialisation de Leaflet après que la div est dans le DOM
-                setTimeout(() => {
-                    const map = L.map(`map-${widget.id}`).setView([50.4545, 4.8427], 13); // Centré sur Mons, Belgique
-                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                    }).addTo(map);
-                    // Add a marker for example
-                    L.marker([50.4545, 4.8427]).addTo(map)
-                        .bindPopup('Bonjour de Mons!')
-                        .openPopup();
-                }, 0);
-            } else {
-                cardContent += `<p class="text-center text-danger">Type de widget non pris en charge: ${widget.type}</p>`;
-                widgetCard.innerHTML = cardContent + `</div></div></div>`;
-                widgetsContainer.appendChild(widgetCard);
-            }
-
-            // Ajouter l'écouteur d'événements pour le bouton de suppression après que le widget soit ajouté au DOM
-            const deleteButton = widgetCard.querySelector('.delete-widget');
-            if (deleteButton) {
-                deleteButton.addEventListener('click', function() {
-                    showCustomConfirm('Êtes-vous sûr de vouloir supprimer ce widget ?', function(confirmed) {
-                        if (confirmed) {
-                            deleteWidget(widget.id);
-                        }
-                    });
-                });
-            }
-        });
-    }
-
-    // Fonction pour afficher une boîte de dialogue de confirmation personnalisée (réutilisée de table-upload.js)
-    function showCustomConfirm(message, callback) {
-        // Supprimer toute modal existante pour éviter les doublons
-        $('#customConfirmModal').remove();
-
-        const modalHtml = `
-            <div class="modal fade" id="customConfirmModal" tabindex="-1" role="dialog" aria-labelledby="customConfirmModalLabel" aria-hidden="true">
-                <div class="modal-dialog" role="document">
-                    <div class="modal-content">
-                        <div class="modal-header">
-                            <h5 class="modal-title" id="customConfirmModalLabel">Confirmation</h5>
-                            <button type="button" class="close" data-dismiss="modal" aria-label="Close">
-                                <span aria-hidden="true">&times;</span>
-                            </button>
-                        </div>
-                        <div class="modal-body">
-                            ${message}
-                        </div>
-                        <div class="modal-footer">
-                            <button type="button" class="btn btn-secondary" data-dismiss="modal">Annuler</button>
-                            <button type="button" class="btn btn-primary" id="confirmYesButton">Confirmer</button>
                         </div>
                     </div>
                 </div>
             </div>
         `;
-        $('body').append(modalHtml);
-        $('#customConfirmModal').modal('show');
-
-        $('#confirmYesButton').on('click', function() {
-            $('#customConfirmModal').data('confirmed', true); // Marquer que le bouton Confirmer a été cliqué
-            $('#customConfirmModal').modal('hide');
-            callback(true);
-        });
-
-        $('#customConfirmModal').on('hidden.bs.modal', function (e) {
-            // S'assurer que le callback est appelé même si la modal est fermée sans cliquer sur Confirmer
-            if (!$(e.target).data('confirmed')) {
-                 callback(false);
+        container.appendChild(card);
+    }
+    
+    async function renderWidgets() {
+        widgetsContainer.innerHTML = '';
+        
+        try {
+            const response = await fetch(`/api/widgets?destination_page=${currentPagePath}`);
+            const widgets = await response.json();
+            
+            if (widgets.length === 0) {
+                widgetsContainer.innerHTML = '<div class="col-12"><p>Aucun widget disponible pour cette page.</p></div>';
+                return;
             }
-            $(this).remove(); // Supprimer la modal du DOM après qu'elle soit cachée
-        });
+
+            for (const widget of widgets) {
+                const card = document.createElement('div');
+                card.className = 'col-xl-6 col-lg-6 mb-4';
+                
+                if (widget.widget_type === 'textual') {
+                    renderTextualWidget(widget, widgetsContainer);
+                    continue;
+                }
+                
+                card.innerHTML = `
+                    <div class="card shadow h-100">
+                        <div class="card-header py-3 d-flex flex-row align-items-center justify-content-between">
+                            <h6 class="m-0 font-weight-bold text-primary">${widget.widget_name}</h6>
+                            <div class="dropdown no-arrow">
+                                <a class="dropdown-toggle" href="#" role="button" id="dropdownMenuLink" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
+                                    <i class="fas fa-ellipsis-v fa-sm fa-fw text-gray-400"></i>
+                                </a>
+                                <div class="dropdown-menu dropdown-menu-right shadow animated--fade-in" aria-labelledby="dropdownMenuLink">
+                                    <div class="dropdown-header">Actions:</div>
+                                    <button class="dropdown-item delete-widget-btn" data-widget-id="${widget.id}">Supprimer</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div class="chart-area">
+                                <canvas id="widgetChart-${widget.id}"></canvas>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                widgetsContainer.appendChild(card);
+                
+                try {
+                    const dataResponse = await fetch(`/api/widget/${widget.id}/data`);
+                    const widgetData = await dataResponse.json();
+                    console.log('Données du widget:', widgetData);
+                    
+                    if (dataResponse.ok && widgetData.csvData) {
+
+                        column = widgetData.configData.dataColumn;
+                        index = widgetData.csvData.headers.indexOf(column);
+                        createChart(`widgetChart-${widget.id}`, widget.widget_type, widgetData.csvData.data, widgetData.configData,index);
+                    } else {
+                        console.error('Erreur lors de la récupération des données pour le widget:', widgetData.error);
+                    }
+                } catch (error) {
+                    console.error('Erreur réseau lors de la récupération des données du widget:', error);
+                }
+            }
+            
+            document.querySelectorAll('.delete-widget-btn').forEach(button => {
+                button.addEventListener('click', async function() {
+                    const widgetId = this.dataset.widgetId;
+                    const confirmation = confirm('Êtes-vous sûr de vouloir supprimer ce widget ?');
+                    if (confirmation) {
+                        try {
+                            const response = await fetch(`/api/widgets/${widgetId}`, { method: 'DELETE' });
+                            const result = await response.json();
+                            if (response.ok) {
+                                alert(result.message);
+                                renderWidgets();
+                            } else {
+                                alert(result.error);
+                            }
+                        } catch (error) {
+                            console.error('Erreur lors de la suppression du widget:', error);
+                        }
+                    }
+                });
+            });
+        } catch (error) {
+            console.error('Erreur lors du chargement des widgets:', error);
+            widgetsContainer.innerHTML = '<div class="col-12"><p>Erreur lors du chargement des widgets.</p></div>';
+        }
     }
 
-    // Écouteur pour re-rendre les widgets lorsqu'un nouveau est créé
     document.addEventListener('widgetCreated', renderWidgets);
-
-    // Rendre les widgets au chargement initial de la page
     renderWidgets();
 });
