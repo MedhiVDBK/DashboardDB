@@ -233,6 +233,30 @@ def show_ma_page1():
     """Affiche la nouvelle page client."""
     return render_template('ma-page1.html')
 
+@app.route('/ma-page2.html')
+@login_required
+def show_ma_page2():
+    """Affiche la nouvelle page client."""
+    return render_template('ma-page2.html')
+
+@app.route('/ma-page3.html')
+@login_required
+def show_ma_page3():
+    """Affiche la nouvelle page client."""
+    return render_template('ma-page3.html')
+
+@app.route('/ma-page4.html')
+@login_required
+def show_ma_page4():
+    """Affiche la nouvelle page client."""
+    return render_template('ma-page4.html')
+
+@app.route('/ma-page5.html')
+@login_required
+def show_ma_page5():
+    """Affiche la nouvelle page client."""
+    return render_template('ma-page5.html')
+
 # --- Routes pour les fichiers CSV ---
 
 @app.route('/upload_file', methods=['POST'])
@@ -400,8 +424,6 @@ def get_csv_headers(file_id):
 @app.route('/api/widgets', methods=['POST'])
 @login_required
 def create_widget():
-    print('coucou')
-    """Crée un nouveau widget. Réservé aux admins."""
     if session.get('role') != 'admin':
         return jsonify({'error': 'Accès non autorisé. Seuls les administrateurs peuvent créer des widgets.'}), 403
         
@@ -411,8 +433,6 @@ def create_widget():
     csv_file_id = data.get('csv_file_id')
     config_data = data.get('config_data')
     destination_page = data.get('destination_page')
-    print(widget_name,widget_type,destination_page)
-
     # Valide les champs de base (nom, type et page de destination)
     if not widget_name or not widget_type or not destination_page:
         return jsonify({'error': 'Le nom, le type et la page de destination du widget sont requis.'}), 400
@@ -500,7 +520,6 @@ def list_widgets():
     user_role = session.get('role')
     active_client_id = session.get('active_client_id')
     destination_page = request.args.get('destination_page')
-    print(destination_page, user_role, active_client_id,user_id)
     
     target_client_id = active_client_id if user_role == 'admin' and active_client_id else user_id
     
@@ -633,6 +652,40 @@ def get_widget_data(widget_id):
     except psycopg2.Error as e:
         print(f"Erreur DB lors de la récupération des données du widget: {e}")
         return jsonify({'error': f'Erreur lors de la récupération des données du widget : {e}'}), 500
+    finally:
+        cur.close()
+        conn.close()
+@app.route('/api/widget/headers/<int:file_id>')
+@login_required
+def get_file_headers(file_id):
+    active_client_id = session.get('active_client_id')
+    if not active_client_id:
+        return jsonify({'error': 'Veuillez sélectionner un client pour effectuer cette action.'}), 400
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    
+    try:
+        # Récupère le nom du fichier et le chemin depuis la base de données
+        cur.execute(f"SELECT file_path, client_id FROM {DB_TABLE_FILES} WHERE id = %s;", (file_id,))
+        file_info = cur.fetchone()
+
+        if not file_info or file_info[1] != active_client_id:
+            return jsonify({'error': 'Fichier non trouvé ou accès non autorisé.'}), 404
+
+        file_path = file_info[0]
+
+        # Ouvre et lit le fichier pour obtenir les en-têtes
+        with open(file_path, 'r', encoding='utf-8') as f:
+            reader = csv.reader(f)
+            headers = next(reader) # Lit la première ligne pour obtenir les en-têtes
+            return jsonify({'headers': headers}), 200
+
+    except FileNotFoundError:
+        return jsonify({'error': 'Fichier non trouvé sur le serveur. Vérifiez le chemin du fichier dans la base de données.'}), 404
+    except Exception as e:
+        print(f"Erreur lors de la récupération des en-têtes: {e}")
+        return jsonify({'error': f"Erreur lors de la récupération des en-têtes: {str(e)}"}), 500
     finally:
         cur.close()
         conn.close()
